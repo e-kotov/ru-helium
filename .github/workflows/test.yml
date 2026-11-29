@@ -104,6 +104,13 @@ jobs:
           if [ -s "$d/ru/.ru-helium" ]; then echo "FAIL: journal not cleared after a successful restore"; exit 1; fi
           /bin/bash install.sh
           python3 .github/check.py "Profile 1" '["Default","Profile 1"]' true
+      - name: A ru profile the user renamed is kept, and a new ru profile is made
+        run: |
+          python3 .github/rename.py rename
+          /bin/bash install.sh
+          python3 .github/rename.py check
+          /bin/bash install.sh
+          python3 .github/rename.py check
   release:
     # A tag v* publishes the tested script as a release; the README command
     # downloads the newest release's install.sh.

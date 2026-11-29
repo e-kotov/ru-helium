@@ -118,6 +118,31 @@ main() {
   [ "$hash" = "$CA_SHA256" ] ||
     die "Отпечаток сертификата не совпадает ($hash)." "Certificate fingerprint does not match ($hash)."
 
+  # The profile folder: the script's own folder whose profile Helium still lists
+  # as "ru" (a re-run updates it). A profile the user has renamed is left as
+  # it is, and a new "ru" profile is made in the next free folder (ru-2,
+  # ru-3, ...). Folders the script did not make are never used.
+  pick_dir() {
+    local i=1 c n
+    while [ "$i" -le 50 ]; do
+      c=ru; [ "$i" = 1 ] || c="ru-$i"
+      if [ ! -e "$UD/$c" ] && [ ! -L "$UD/$c" ]; then DIR=$c; return 0; fi
+      if [ -d "$UD/$c" ] && [ ! -L "$UD/$c" ]; then
+        if [ -f "$UD/$c/$MARKER" ]; then
+          n=""
+          [ ! -f "$UD/Local State" ] || n=$(json get "$UD/Local State" "profile.info_cache.$c.name")
+          # Not listed yet (an earlier run stopped early) or still "ru".
+          if [ -z "$n" ] || [ "$n" = "$NAME" ]; then DIR=$c; return 0; fi
+        elif [ -z "$(ls -A "$UD/$c")" ]; then
+          DIR=$c; return 0          # empty, left by an interrupted run
+        fi
+      fi
+      i=$((i + 1))
+    done
+    die "Не найдена свободная папка для профиля." "No free folder for the profile."
+  }
+  pick_dir
+
   # Refuse a "ru" profile or folder this script did not create, and anything
   # that is a link rather than a real file or folder (read-only check).
   check_foreign() {
@@ -152,6 +177,7 @@ main() {
           "Helium did not quit. It may be showing a question — quit Helium yourself and run the command again."
   fi
   ensure_closed
+  pick_dir        # again, now that Helium has saved any renaming
   check_foreign   # again, now that Helium has written its final state
 
   # --- profile ---------------------------------------------------------------
