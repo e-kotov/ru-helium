@@ -1,0 +1,123 @@
+name: test
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start without Helium
+        run: |
+          mkdir -p /tmp/aside
+          [ -e /Applications/Helium.app ] && sudo mv /Applications/Helium.app /tmp/aside/ || true
+          [ -e "$HOME/Library/Application Support/net.imput.helium" ] && mv "$HOME/Library/Application Support/net.imput.helium" /tmp/aside/data || true
+      - name: No Helium, answering no (no terminal) installs nothing and points to helium.computer
+        run: |
+          set +e; out=$(RU_HELIUM_LANG=ru /bin/bash install.sh 2>&1); code=$?; set -e; echo "$out"
+          if [ "$code" -eq 0 ] || ! echo "$out" | grep -q 'helium.computer'; then echo "FAIL (with Homebrew)"; exit 1; fi
+          brew=$(command -v brew); sudo mv "$brew" /tmp/brew.bak
+          set +e; out=$(/bin/bash install.sh 2>&1); code=$?; set -e
+          sudo mv /tmp/brew.bak "$brew"; echo "$out"
+          if [ "$code" -eq 0 ] || ! echo "$out" | grep -q 'helium.computer'; then echo "FAIL (without Homebrew)"; exit 1; fi
+          if [ -e /Applications/Helium.app ] || [ -e "$HOME/Applications/Helium.app" ]; then echo "FAIL: Helium installed"; exit 1; fi
+      - name: No Homebrew, answering yes installs Helium from its official release
+        run: |
+          brew=$(command -v brew); sudo mv "$brew" /tmp/brew.bak
+          set +e; HELIUM_USER_DATA_DIR=/tmp/dmg-ud RU_HELIUM_YES=1 /bin/bash install.sh; code=$?; set -e
+          sudo mv /tmp/brew.bak "$brew"
+          if [ "$code" -ne 0 ]; then echo "FAIL: install failed"; exit 1; fi
+          codesign -dv /Applications/Helium.app 2>&1 | grep TeamIdentifier
+          spctl -a -vv /Applications/Helium.app
+          if hdiutil info | grep -q helium.dmg; then echo "FAIL: disk image left attached"; exit 1; fi
+          rows=$(sqlite3 /tmp/dmg-ud/ru/ServerCertificate 'select count(*) from certificates')
+          if [ "$rows" != 1 ]; then echo "FAIL: ru profile not set up ($rows)"; exit 1; fi
+          # Put this copy aside so the next step installs with Homebrew.
+          sudo mv /Applications/Helium.app /tmp/aside/helium-dmg.app; mv /tmp/dmg-ud /tmp/aside/dmg-ud
+      - name: Fresh install with Homebrew, as the README command runs it
+        run: |
+          # RU_HELIUM_YES stands in for the user answering "yes" to installing Helium.
+          curl -fsSL "file://$PWD/install.sh" -o "$TMPDIR/ru-helium.sh" && RU_HELIUM_YES=1 /bin/bash "$TMPDIR/ru-helium.sh"
+          # The script ran with Homebrew's quarantine mark in place. Before the
+          # first normal start, stand in for the user clicking "Open" in macOS's
+          # one-time question, then use Helium once so the usual profile exists.
+          xattr -p com.apple.quarantine /Applications/Helium.app && echo "quarantine mark was kept" || echo "no quarantine mark"
+          xattr -dr com.apple.quarantine /Applications/Helium.app || true
+          open -a Helium; sleep 20; osascript -e 'tell application id "net.imput.helium" to quit'; sleep 10
+      - name: Check
+        run: python3 .github/check.py
+      - name: Domain and IP limits are enforced (local test CA)
+        run: python3 .github/check.py constraints
+      - name: Helium used normally, then answering no (no terminal) leaves it open
+        run: |
+          open -a Helium; sleep 20
+          set +e; out=$(/bin/bash install.sh 2>&1); code=$?; set -e; echo "$out"
+          if [ "$code" -eq 0 ] || ! pgrep -qf 'Helium.app/Contents/MacOS/Helium'; then echo "FAIL"; exit 1; fi
+      - name: Re-run in Russian with Helium open
+        run: |
+          RU_HELIUM_YES=1 RU_HELIUM_LANG=ru /bin/bash install.sh
+          sleep 15; pgrep -fl 'Helium.app/Contents/MacOS/Helium$' || { echo "FAIL: Helium not reopened"; exit 1; }
+          osascript -e 'tell application id "net.imput.helium" to quit'; sleep 10
+      - name: Check again (one ru profile, one certificate)
+        run: python3 .github/check.py
+      - name: A ru profile not made by the script is refused
+        run: |
+          d="$HOME/Library/Application Support/net.imput.helium"
+          mv "$d/ru/.ru-helium" /tmp/aside/marker
+          set +e; out=$(/bin/bash install.sh 2>&1); code=$?; set -e; echo "$out"
+          if [ "$code" -eq 0 ] || ! echo "$out" | grep -q 'not created by this script'; then echo "FAIL"; exit 1; fi
+          mv /tmp/aside/marker "$d/ru/.ru-helium"
+      - name: Existing two-profile setup with a picker is kept
+        run: |
+          d="$HOME/Library/Application Support/net.imput.helium"
+          /Applications/Helium.app/Contents/MacOS/Helium --headless=new --user-data-dir="$d" --profile-directory="Profile 1" --no-first-run --dump-dom about:blank >/dev/null 2>&1 || true
+          plutil -replace profile.last_active_profiles -json '["Default","Profile 1"]' "$d/Local State"
+          plutil -replace profile.show_picker_on_startup -bool true "$d/Local State"
+          plutil -replace profile.last_used -string "Profile 1" "$d/Local State"
+          /bin/bash install.sh
+          python3 .github/check.py "Profile 1" '["Default","Profile 1"]' true
+      - name: A user-made profile named ru (in Profile 1) is refused before anything changes
+        run: |
+          d="$HOME/Library/Application Support/net.imput.helium"
+          plutil -replace 'profile.info_cache.Profile 1.name' -string ru "$d/Local State"
+          before=$(shasum "$d/ru/ServerCertificate")
+          set +e; out=$(/bin/bash install.sh 2>&1); code=$?; set -e; echo "$out"
+          if [ "$code" -eq 0 ] || ! echo "$out" | grep -q 'not created by this script'; then echo "FAIL"; exit 1; fi
+          [ "$(shasum "$d/ru/ServerCertificate")" = "$before" ]
+          plutil -replace 'profile.info_cache.Profile 1.name' -string "Person 2" "$d/Local State"
+      - name: A failure late in the run restores what Helium opens, and a retry works
+        run: |
+          d="$HOME/Library/Application Support/net.imput.helium"
+          python3 .github/inject_failure.py install.sh /tmp/fail-install.sh
+          before="$(plutil -extract profile.last_used raw "$d/Local State") $(plutil -extract profile.last_active_profiles json -o - "$d/Local State") $(plutil -extract profile.show_picker_on_startup raw "$d/Local State")"
+          echo "before: $before"
+          set +e; out=$(/bin/bash /tmp/fail-install.sh 2>&1); code=$?; set -e; echo "$out"
+          if [ "$code" -eq 0 ] || ! echo "$out" | grep -q 'INJECTED'; then echo "FAIL: injected failure did not happen"; exit 1; fi
+          after="$(plutil -extract profile.last_used raw "$d/Local State") $(plutil -extract profile.last_active_profiles json -o - "$d/Local State") $(plutil -extract profile.show_picker_on_startup raw "$d/Local State")"
+          echo "after:  $after"
+          if [ "$after" != "$before" ]; then echo "FAIL: startup settings not restored"; exit 1; fi
+          if [ -s "$d/ru/.ru-helium" ]; then echo "FAIL: journal not cleared after a successful restore"; exit 1; fi
+          /bin/bash install.sh
+          python3 .github/check.py "Profile 1" '["Default","Profile 1"]' true
+  release:
+    # A tag v* publishes the tested script as a release; the README command
+    # downloads the newest release's install.sh.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish install.sh as the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" install.sh --title "$GITHUB_REF_NAME" --generate-notes
+      - name: The README command's address serves this release's script
+        run: |
+          sleep 10
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" -o /tmp/latest.sh
+          cmp /tmp/latest.sh install.sh
