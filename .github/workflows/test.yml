@@ -37,6 +37,8 @@ jobs:
           if [ "$rows" != 1 ]; then echo "FAIL: ru profile not set up ($rows)"; exit 1; fi
           # Put this copy aside so the next step installs with Homebrew.
           sudo mv /Applications/Helium.app /tmp/aside/helium-dmg.app; mv /tmp/dmg-ud /tmp/aside/dmg-ud
+      - name: A tampered or re-signed Helium download is refused (the genuine one is accepted)
+        run: /bin/bash .github/dmg_refusal.sh install.sh /tmp/aside/helium-dmg.app
       - name: Fresh install with Homebrew, as the README command runs it
         run: |
           # RU_HELIUM_YES stands in for the user answering "yes" to installing Helium.
@@ -115,9 +117,17 @@ jobs:
       - name: Publish install.sh as the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" install.sh --title "$GITHUB_REF_NAME" --generate-notes
-      - name: The README command's address serves this release's script
+        run: |
+          # A rerun (e.g. after the check below timed out) only checks again.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME exists"
+          else
+            gh release create "$GITHUB_REF_NAME" install.sh --title "$GITHUB_REF_NAME" --generate-notes --latest
+          fi
+      - name: This release and the README command's address serve the tested script
         run: |
           sleep 10
-          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" -o /tmp/latest.sh
+          curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh" -o /tmp/tagged.sh
+          cmp /tmp/tagged.sh install.sh
+          curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" -o /tmp/latest.sh
           cmp /tmp/latest.sh install.sh

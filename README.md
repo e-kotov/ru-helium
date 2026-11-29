@@ -59,8 +59,9 @@ Helium выбрать из скрипта не даёт (эта настройк
   Helium с [официальной страницы на GitHub](https://github.com/imputnet/helium-macos/releases/latest)
   (на неё ведёт [helium.computer](https://helium.computer)), проверяет, что он
   подписан разработчиком Helium (imput LLC) и одобрен Apple, и копирует его в
-  «Программы». Если не получилось или вы ответили «нет», открывает
-  helium.computer, чтобы установить Helium вручную.
+  «Программы» (или в «Программы» вашей личной папки, если в общие нет доступа).
+  Если вы ответили «нет» или загрузка не удалась, объясняет, как установить
+  Helium вручную с helium.computer.
 - Скачивает сертификат с [gu-st.ru](https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt)
   и сверяет отпечаток SHA-256:
   `d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31`.

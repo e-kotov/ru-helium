@@ -83,11 +83,18 @@ main() {
       ask "Helium не установлен. Установить его через Homebrew? [Y/n] " \
           "Helium is not installed. Install it with Homebrew? [Y/n] " y || manual_helium
       say "Устанавливаю Helium через Homebrew…" "Installing Helium with Homebrew…"
-      if "$brew" list --cask helium-browser >/dev/null 2>&1; then
-        "$brew" reinstall --cask helium-browser || manual_helium
+      # Apple Silicon Homebrew refuses to run under Rosetta (e.g. a Terminal
+      # opened with "Open using Rosetta"): run it natively.
+      local native=""
+      case $brew in
+        /opt/homebrew/*) [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ] || native="arch -arm64" ;;
+      esac
+      if $native "$brew" list --cask helium-browser >/dev/null 2>&1; then
+        $native "$brew" reinstall --cask helium-browser || manual_helium
       else
-        "$brew" install --cask helium-browser || manual_helium
+        $native "$brew" install --cask helium-browser || manual_helium
       fi
+      APP=$(find_helium)
     else
       ask "Helium не установлен. Скачать и установить его с официальной страницы Helium на GitHub? [Y/n] " \
           "Helium is not installed. Download and install it from Helium's official GitHub page? [Y/n] " y || manual_helium
@@ -95,8 +102,8 @@ main() {
       [ -w "$dest" ] || dest="$HOME/Applications"
       say "Загружаю Helium (около 120 МБ)…" "Downloading Helium (about 120 MB)…"
       install_helium_dmg "$dest" || manual_helium
+      APP="$dest/Helium.app"
     fi
-    APP=$(find_helium)
     [ -n "$APP" ] || die "Helium установлен, но не найден." "Helium was installed but cannot be found."
   fi
   BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
@@ -298,22 +305,37 @@ install_helium_dmg() {
   case $ver in ''|*[!0-9.]*) return 1 ;; esac
   curl -fL --progress-bar --connect-timeout 15 --max-time 1800 -o "$TMP/helium.dmg" \
     "https://github.com/imputnet/helium-macos/releases/download/$ver/helium_${ver}_${arch}-macos.dmg" || return 1
-  mkdir -p "$TMP/mnt"
-  hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$TMP/mnt" "$TMP/helium.dmg" </dev/null >/dev/null 2>&1 || return 1
-  MOUNT="$TMP/mnt"
+  mkdir -p "$TMP/mnt" || return 1
+  # Recorded before attaching, so the exit handler also detaches an image
+  # whose attach was interrupted.
+  MOUNT=$(cd "$TMP/mnt" && pwd -P) || return 1
+  if ! hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MOUNT" "$TMP/helium.dmg" </dev/null >/dev/null 2>&1; then
+    detach_dmg || true; return 1
+  fi
   local rc=0
   ditto "$MOUNT/Helium.app" "$TMP/Helium.app" || rc=1
-  detach_dmg
+  detach_dmg || true      # if it stays attached, the exit handler tries again
   [ "$rc" = 0 ] || return 1
   say "Проверяю подпись Helium…" "Checking Helium's signature…"
   helium_signed "$TMP/Helium.app" || return 1
-  mkdir -p "$dest" && [ ! -e "$dest/Helium.app" ] && mv "$TMP/Helium.app" "$dest/Helium.app"
+  mkdir -p "$dest" && [ ! -e "$dest/Helium.app" ] || return 1
+  mv "$TMP/Helium.app" "$dest/Helium.app" || return 1
+  # Had a Helium.app appeared at that moment, mv would have put ours inside it.
+  if [ -e "$dest/Helium.app/Helium.app" ]; then
+    mv "$dest/Helium.app/Helium.app" "$TMP/Helium.app" 2>/dev/null || true
+    return 1
+  fi
 }
+# Detach the disk image if it is attached; returns 1 if it stays attached.
 detach_dmg() {
   [ -n "$MOUNT" ] || return 0
-  hdiutil detach -quiet "$MOUNT" 2>/dev/null || hdiutil detach -quiet -force "$MOUNT" 2>/dev/null || true
+  if dmg_attached; then
+    hdiutil detach -quiet "$MOUNT" 2>/dev/null || hdiutil detach -quiet -force "$MOUNT" 2>/dev/null || true
+    ! dmg_attached || return 1
+  fi
   MOUNT=""
 }
+dmg_attached() { mount | grep -F " on $MOUNT (" >/dev/null; }
 
 # PIDs of running Helium instances that use our data folder: every copy of the
 # app normally; in test mode only instances started with that folder.
@@ -492,7 +514,10 @@ on_exit() {
   trap - EXIT INT TERM HUP
   set +e
   stop_headless
-  detach_dmg
+  if ! detach_dmg; then
+    say "Образ диска Helium остался подключён: $MOUNT. Его можно извлечь в Finder." \
+        "Helium's disk image is still attached: $MOUNT. It can be ejected in Finder." >&2
+  fi
   if [ "$JOURNAL" = 1 ] && [ -z "$(helium_pids)" ]; then restore_startup; fi
   if [ "$JOURNAL" = 1 ]; then
     say "Не удалось вернуть, с каким профилем открывается Helium. Откройте Helium сами и выберите свой обычный профиль; повторный запуск команды тоже это исправит." \
@@ -500,7 +525,7 @@ on_exit() {
   elif [ "$WAS_RUNNING" = 1 ] && [ "$TEST_MODE" = 0 ] && [ -n "$APP" ]; then
     open -a "$APP"
   fi
-  [ -n "$TMP" ] && rm -rf "$TMP"
+  [ -z "$TMP" ] || [ -n "$MOUNT" ] || rm -rf "$TMP"
   exit "$code"
 }
 
