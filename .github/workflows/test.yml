@@ -125,9 +125,17 @@ jobs:
             gh release create "$GITHUB_REF_NAME" install.sh --title "$GITHUB_REF_NAME" --generate-notes --latest
           fi
       - name: This release and the README command's address serve the tested script
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sleep 10
           curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh" -o /tmp/tagged.sh
           cmp /tmp/tagged.sh install.sh
-          curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" -o /tmp/latest.sh
-          cmp /tmp/latest.sh install.sh
+          # The README address serves the newest release; check it only while that is this one.
+          latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          if [ "$latest" = "$GITHUB_REF_NAME" ]; then
+            curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh" -o /tmp/latest.sh
+            cmp /tmp/latest.sh install.sh
+          else
+            echo "newest release is $latest; README address not checked for $GITHUB_REF_NAME"
+          fi

@@ -1,9 +1,10 @@
 # ru-helium
 
 Профиль «ru» в браузере [Helium](https://helium.computer) на macOS для
-российских сайтов. Только он доверяет сертификату Минцифры (Russian Trusted
-Root CA), и только для сайтов в зонах `.ru`, `.рф` и `.su`. Остальные профили
-Helium, связка ключей macOS и другие программы не затрагиваются.
+российских сайтов. Скрипт добавляет сертификат Минцифры (Russian Trusted Root
+CA) только в этот профиль и только для сайтов в зонах `.ru`, `.рф` и `.su`.
+Остальные профили Helium, связка ключей macOS и другие программы не
+затрагиваются.
 
 ## Установка
 
@@ -96,8 +97,9 @@ Helium закрывается на несколько секунд; открыт
 
 ## English
 
-Adds a red Helium profile "ru" on macOS for Russian websites. Only this profile
-trusts the Russian Trusted Root CA, and only for names under .ru, .рф and .su;
+Adds a red Helium profile "ru" on macOS for Russian websites. The script adds
+the Russian Trusted Root CA to this profile only, and only for names under .ru,
+.рф and .su;
 other profiles, the macOS Keychain and other apps are untouched. To install,
 open Terminal (Command+Space, type "Terminal", Return), paste the command above
 with Command+V and press Return. If Helium is missing, the script offers to

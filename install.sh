@@ -239,13 +239,25 @@ main() {
   ensure_closed
   json set-name "$UD/Local State" "$DIR" "$NAME" >/dev/null
   restore_startup || die "Не удалось вернуть настройки запуска Helium." "Could not restore Helium's startup settings."
+  # Helium must not have started while these files were written: a Helium that
+  # read the old files would write them back when it quits. (A Helium started
+  # after this check reads the new ones.)
+  if [ -n "$(helium_pids)" ] || lock_alive; then
+    WAS_RUNNING=0
+    die "Helium открыли, пока скрипт работал, и он может отменить изменения. Закройте Helium и запустите команду снова." \
+        "Helium was opened while the script was running and may undo the changes. Quit Helium and run the command again."
+  fi
+  if [ "$WAS_RUNNING" = 1 ] && [ "$TEST_MODE" = 0 ]; then
+    open -a "$APP" || true
+  fi
+  WAS_RUNNING=0
 
   case $(json get "$UD/Local State" "profile.info_cache.$DIR.profile_highlight_color") in
     ''|-1) say "Красный цвет в меню профилей появится после первого открытия профиля «${NAME}»." \
                "The red colour appears in the profile menu after the \"${NAME}\" profile is first opened." ;;
   esac
-  say "Готово. Профиль «${NAME}» (красный) — в меню профилей Helium. Только он доверяет сертификату Минцифры, и только для сайтов .ru, .рф и .su." \
-      "Done. The red \"${NAME}\" profile is in Helium's profile menu. Only it trusts the Ministry certificate, and only for .ru, .рф and .su websites."
+  say "Готово. Профиль «${NAME}» (красный) — в меню профилей Helium. Сертификат Минцифры добавлен только в него и действует только для сайтов .ru, .рф и .su." \
+      "Done. The red \"${NAME}\" profile is in Helium's profile menu. The Ministry certificate was added to it only, and only for .ru, .рф and .su websites."
 }
 
 say() { if [ "$LANG_UI" = ru ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
@@ -253,7 +265,7 @@ die() { say "Ошибка: $1" "Error: $2" >&2; exit 1; }
 
 # Helium (bundle ID net.imput.helium): an explicit HELIUM_APP, else the usual
 # places, then wherever Spotlight knows it (not the Trash, disk images or
-# backups).
+# backups); a copy found by Spotlight must also pass the publisher checks.
 find_helium() {
   if [ -n "${HELIUM_APP:-}" ]; then
     local c=${HELIUM_APP%/}; case $c in /*) ;; *) c="$PWD/$c" ;; esac
@@ -268,6 +280,10 @@ find_helium() {
     c=${c%/}
     case $c in */.Trash/*|/Volumes/*|*Backups.backupdb*) continue ;; esac
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$c/Contents/Info.plist" 2>/dev/null)" = net.imput.helium ] || continue
+    case $c in
+      /Applications/Helium.app|"$HOME/Applications/Helium.app") ;;
+      *) helium_signed "$c" || continue ;;
+    esac
     printf '%s\n' "$c"; break
   done || true
 }
@@ -341,7 +357,9 @@ dmg_attached() { mount | grep -F " on $MOUNT (" >/dev/null; }
 # app normally; in test mode only instances started with that folder.
 helium_pids() {
   if [ "$TEST_MODE" = 1 ]; then
-    pgrep -u "$(id -u)" -f -- "--user-data-dir=$UD" || true
+    # Exactly this folder (the path as a literal, followed by a space or the end).
+    local re; re=$(printf '%s' "$UD" | sed 's/[][\.*^$?+(){}|]/\\&/g')
+    pgrep -u "$(id -u)" -f -- "--user-data-dir=${re}( |\$)" || true
   else
     json pids net.imput.helium || true
   fi
@@ -518,7 +536,10 @@ on_exit() {
     say "Образ диска Helium остался подключён: $MOUNT. Его можно извлечь в Finder." \
         "Helium's disk image is still attached: $MOUNT. It can be ejected in Finder." >&2
   fi
-  if [ "$JOURNAL" = 1 ] && [ -z "$(helium_pids)" ]; then restore_startup; fi
+  if [ "$JOURNAL" = 1 ] && [ -z "$(helium_pids)" ]; then
+    restore_startup
+    if [ "$JOURNAL" = 0 ] && { [ -n "$(helium_pids)" ] || lock_alive; }; then JOURNAL=1; fi
+  fi
   if [ "$JOURNAL" = 1 ]; then
     say "Не удалось вернуть, с каким профилем открывается Helium. Откройте Helium сами и выберите свой обычный профиль; повторный запуск команды тоже это исправит." \
         "Could not restore which profile Helium opens. Open Helium yourself and choose your usual profile; running the command again also fixes this." >&2
