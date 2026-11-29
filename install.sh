@@ -421,8 +421,8 @@ stop_headless() {
 }
 
 # ask RU EN DEFAULT(y|n): returns 0 for yes. Reads from the terminal, so it also
-# works when the script itself arrives through a pipe. Whole answers only:
-# matching a first letter is unsafe with Cyrillic in bash 3.2.
+# works when the script itself arrives through a pipe. Only y or yes count as
+# yes; Return alone gives the default.
 ask() {
   local reply=""
   if [ "${RU_HELIUM_YES:-}" = 1 ]; then return 0; fi
@@ -431,7 +431,7 @@ ask() {
   if ! read -r reply 2>/dev/null </dev/tty; then echo; return 1; fi
   [ -n "$reply" ] || reply=$3
   case $reply in
-    y|Y|yes|Yes|YES|д|Д|да|Да|ДА) return 0 ;;
+    y|Y|yes|Yes|YES) return 0 ;;
     *) return 1 ;;
   esac
 }
