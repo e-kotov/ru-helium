@@ -104,13 +104,25 @@ jobs:
           if [ -s "$d/ru/.ru-helium" ]; then echo "FAIL: journal not cleared after a successful restore"; exit 1; fi
           /bin/bash install.sh
           python3 .github/check.py "Profile 1" '["Default","Profile 1"]' true
-      - name: A ru profile the user renamed is kept, and a new ru profile is made
+      - name: A renamed ru profile keeps its name and gets the current allowed sites; a new ru only when asked
         run: |
           python3 .github/rename.py rename
+          # No terminal: the question about a new ru profile is answered "no".
           /bin/bash install.sh
+          python3 .github/rename.py updated
+          RU_HELIUM_YES=1 /bin/bash install.sh
           python3 .github/rename.py check
           /bin/bash install.sh
           python3 .github/rename.py check
+      - name: --profile adds the certificate to the profile with that name only
+        run: |
+          d="$HOME/Library/Application Support/net.imput.helium"
+          set +e; out=$(/bin/bash install.sh --profile="No such profile" 2>&1); code=$?; set -e; echo "$out"
+          if [ "$code" -eq 0 ] || ! echo "$out" | grep -q 'No profile named'; then echo "FAIL: unknown name accepted"; exit 1; fi
+          before=$(shasum "$d/Profile 1/Preferences" "$d/ru/ServerCertificate")
+          /bin/bash install.sh --profile="Person 2"
+          python3 .github/rename.py named "Person 2" "Profile 1"
+          [ "$(shasum "$d/Profile 1/Preferences" "$d/ru/ServerCertificate")" = "$before" ] || { echo "FAIL: other files changed"; exit 1; }
   release:
     # A tag v* publishes the tested script as a release; the README command
     # downloads the newest release's install.sh.

@@ -3,7 +3,8 @@
 #
 # Adds a profile "ru" (red) to Helium and makes only that profile trust the
 # Russian Trusted Root CA (Ministry of Digital Development), and only for names
-# under .ru, .рф and .su. Other Helium profiles, the macOS Keychain and other
+# under .ru, .рф and .su, plus a few Russian banks' .com sites (DOMAINS
+# below). Other Helium profiles, the macOS Keychain and other
 # apps are not changed. If Helium is missing, offers to install it: with
 # Homebrew if present, otherwise from Helium's official GitHub releases.
 #
@@ -13,6 +14,12 @@
 # script writes that entry directly while Helium is closed. Only standard macOS
 # tools are used (bash, curl, openssl, sqlite3, osascript).
 #
+# Usage: install.sh [--profile="Name"]
+#   A re-run updates the ru profile, and the allowed sites in every other
+#   profile that already has the certificate (e.g. a renamed ru); it asks
+#   before making a new ru profile next to a renamed one.
+#   --profile="Name" only adds or updates the certificate in the existing
+#   profile with that name in Helium's profile menu (nothing else changes).
 # Environment overrides: RU_HELIUM_LANG=ru|en, RU_HELIUM_YES=1 (answer yes to
 # all questions), HELIUM_APP=/path/to/Helium.app, HELIUM_USER_DATA_DIR=dir
 # (testing: only Helium instances using that folder are touched).
@@ -25,7 +32,11 @@ main() {
   local CA_SHA256=d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31
   local NAME=ru DIR=ru MARKER=.ru-helium
   # Names under which the certificate is accepted (.рф is written xn--p1ai).
-  local DOMAINS=".ru .xn--p1ai .su"
+  # A leading dot means "any name under this zone"; a name without one means
+  # that site and its subdomains. The .com sites are Russian banks and the
+  # Moscow Exchange whose own certificates come from this root (checked from a
+  # Russian address, 29 November 2026); other .com sites stay excluded.
+  local DOMAINS=".ru .xn--p1ai .su sberbank.com sberbank-cib.com vtb.com alfabank.com alfa-bank.com bspb.com moex.com"
   # Profile colour (opaque red, as a signed 32-bit ARGB number) and Chromium's
   # "tonal spot" colour variant.
   local COLOR=-2937041 VARIANT=1
@@ -38,6 +49,15 @@ main() {
       ru*) LANG_UI=ru ;; *) LANG_UI=en ;;
     esac
   fi
+  TARGET=""
+  local a
+  for a in ${1+"$@"}; do
+    case $a in
+      --profile=?*) TARGET=${a#--profile=} ;;
+      *) say "Неизвестный параметр: $a (можно только --profile=\"Имя профиля\")." \
+             "Unknown option: $a (only --profile=\"Profile name\" is allowed)." >&2; exit 2 ;;
+    esac
+  done
   trap on_exit EXIT
   trap 'exit 130' INT TERM HUP
 
@@ -117,6 +137,27 @@ main() {
   local hash; hash=$(openssl dgst -sha256 "$TMP/ca.der" | awk '{print $NF}')
   [ "$hash" = "$CA_SHA256" ] ||
     die "Отпечаток сертификата не совпадает ($hash)." "Certificate fingerprint does not match ($hash)."
+  HASH=$hash
+  # Trust settings, as Helium stores them (protobuf CertificateMetadata):
+  # trust { trust_type: TRUSTED } constraints { dns_names: DOMAINS, cidrs }.
+  local c="" d
+  for d in $DOMAINS; do c="${c}0a$(varint ${#d})$(printf '%s' "$d" | xxd -p | tr -d '\n')"; done
+  # IP addresses: only 192.0.2.0/32 (a reserved documentation address that is
+  # never used on the internet), so the root cannot vouch for a certificate
+  # issued to any real IP address, IPv4 or IPv6.
+  c="${c}1a080a04c00002001020"
+  META="0a02080312$(varint $(( ${#c} / 2 )))$c"
+  DER=$(xxd -p "$TMP/ca.der" | tr -d '\n')
+
+  # --profile="Name": add or update the certificate in that existing profile
+  # only (any profile, as named in Helium's profile menu); its name, colour and
+  # other settings are not changed.
+  if [ -n "$TARGET" ]; then
+    local tdir; tdir=$(profile_by_name "$TARGET")
+    update_profiles "$tdir"
+    exit 0
+  fi
+
 
   # The profile folder: the script's own folder whose profile Helium still lists
   # as "ru" (a re-run updates it). A profile the user has renamed is left as
@@ -180,6 +221,21 @@ main() {
   pick_dir        # again, now that Helium has saved any renaming
   check_foreign   # again, now that Helium has written its final state
 
+  # Profiles that already trust the certificate under another name (e.g. a
+  # renamed "ru"; read only now, as Helium keeps the store locked while it
+  # runs): their allowed sites are updated too. If the script would now make
+  # a new "ru" profile, it asks first; the default is to update only.
+  local others; others=$(cert_profiles "$DIR")
+  if [ -n "$others" ] && [ ! -f "$UD/$DIR/$MARKER" ]; then
+    say "Сертификат Минцифры уже есть в этих профилях, они будут обновлены: $(names_of "$others")." \
+        "These profiles already have the Ministry certificate and will be updated: $(names_of "$others")."
+    if ! ask "Создать ещё и новый профиль «${NAME}»? [y/N] " "Also create a new \"${NAME}\" profile? [y/N] " n; then
+      update_profiles "$(printf '%s\n' "$others" | cut -f1)"
+      exit 0
+    fi
+  fi
+
+
   # --- profile ---------------------------------------------------------------
   say "2/3 Создаю профиль «${NAME}» (не открывайте Helium, пока скрипт работает)…" \
       "2/3 Creating the \"${NAME}\" profile (do not open Helium while the script runs)…"
@@ -229,29 +285,18 @@ main() {
     check_foreign
   fi
 
-  say "3/3 Добавляю сертификат (только для .ru, .рф, .su) и красный цвет…" \
-      "3/3 Adding the certificate (for .ru, .рф, .su only) and the red colour…"
-  # Trust settings, as Helium stores them (protobuf CertificateMetadata):
-  # trust { trust_type: TRUSTED } constraints { dns_names: DOMAINS, cidrs }.
-  local c="" d
-  for d in $DOMAINS; do c="$c$(printf '0a%02x' ${#d})$(printf '%s' "$d" | xxd -p | tr -d '\n')"; done
-  # IP addresses: only 192.0.2.0/32 (a reserved documentation address that is
-  # never used on the internet), so the root cannot vouch for a certificate
-  # issued to any real IP address, IPv4 or IPv6.
-  c="${c}1a080a04c00002001020"
-  [ $(( ${#c} / 2 )) -lt 128 ] || die "Внутренняя ошибка (длина)." "Internal error (length)."
-  local meta; meta="0a020803$(printf '12%02x' $(( ${#c} / 2 )))$c"
+  say "3/3 Добавляю сертификат (только для .ru, .рф, .su и нескольких сайтов банков на .com) и красный цвет…" \
+      "3/3 Adding the certificate (for .ru, .рф, .su and a few banks' .com sites only) and the red colour…"
   ensure_closed
   check_foreign
-  # The certificate store must be this profile's own file: a regular file
-  # with no other names (no hard link into another profile).
-  [ -f "$UD/$DIR/ServerCertificate" ] && [ "$(stat -f %l "$UD/$DIR/ServerCertificate")" = 1 ] ||
-    die "Хранилище сертификатов профиля «${NAME}» связано с другим файлом; ничего не изменено." \
-        "The \"${NAME}\" profile's certificate store is linked to another file; nothing was changed."
-  sqlite3 -batch "$UD/$DIR/ServerCertificate" \
-    "INSERT OR REPLACE INTO certificates(sha256hash_hex, der_cert, trust_settings) VALUES ('$hash', X'$(xxd -p "$TMP/ca.der" | tr -d '\n')', X'$meta');"
-  [ "$(sqlite3 -batch -noheader -list "$UD/$DIR/ServerCertificate" "SELECT lower(hex(trust_settings)) FROM certificates WHERE sha256hash_hex='$hash';")" = "$meta" ] ||
-    die "Не удалось записать сертификат." "Could not write the certificate."
+  write_cert "$DIR" "$NAME"
+  # Other profiles that already trust the certificate (e.g. a renamed "ru"):
+  # bring their allowed sites up to date too.
+  others=$(cert_profiles "$DIR")
+  local o
+  while IFS= read -r o; do [ -z "$o" ] || write_cert "${o%%	*}" "${o#*	}"; done <<EOF
+$others
+EOF
 
   # Name and colour (selecting Chromium's own-colour theme; without it Helium
   # falls back to its grey default). For a profile created in this run, one
@@ -282,12 +327,98 @@ main() {
     ''|-1) say "Красный цвет в меню профилей появится после первого открытия профиля «${NAME}»." \
                "The red colour appears in the profile menu after the \"${NAME}\" profile is first opened." ;;
   esac
-  say "Готово. Профиль «${NAME}» (красный) — в меню профилей Helium. Сертификат Минцифры добавлен только в него и действует только для сайтов .ru, .рф и .su." \
-      "Done. The red \"${NAME}\" profile is in Helium's profile menu. The Ministry certificate was added to it only, and only for .ru, .рф and .su websites."
+  say "Готово. Профиль «${NAME}» (красный) — в меню профилей Helium. Сертификат Минцифры добавлен только в него и действует только для сайтов .ru, .рф и .su и нескольких сайтов российских банков на .com (список — в README)." \
+      "Done. The red \"${NAME}\" profile is in Helium's profile menu. The Ministry certificate was added to it only, and only for .ru, .рф and .su websites and a few Russian banks' .com sites (list in the README)."
+  [ -z "$others" ] || say "Также обновлены профили с сертификатом Минцифры: $(names_of "$others")." \
+                          "Also updated, as they have the Ministry certificate: $(names_of "$others")."
 }
 
 say() { if [ "$LANG_UI" = ru ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
 die() { say "Ошибка: $1" "Error: $2" >&2; exit 1; }
+
+# Protobuf varint of $1, as hex.
+varint() {
+  local n=$1 out=""
+  while [ "$n" -ge 128 ]; do out="$out$(printf '%02x' $(( (n & 127) | 128 )))"; n=$(( n >> 7 )); done
+  printf '%s%02x' "$out" "$n"
+}
+# Profiles other than folder $1 whose certificate store already holds the
+# Ministry root: "folder<TAB>name" lines. (Helium must be closed: it keeps the
+# store locked while it runs.)
+cert_profiles() {
+  [ -f "$UD/Local State" ] || return 0
+  local d n
+  json list "$UD/Local State" | while IFS='	' read -r d n; do
+    [ -n "$d" ] && [ "$d" != "$1" ] && [ -d "$UD/$d" ] && [ ! -L "$UD/$d" ] && [ -f "$UD/$d/ServerCertificate" ] || continue
+    [ "$(sqlite3 -readonly -batch -noheader "$UD/$d/ServerCertificate" \
+         "SELECT count(*) FROM certificates WHERE sha256hash_hex='$HASH';" 2>/dev/null)" = 1 ] || continue
+    printf '%s\t%s\n' "$d" "$n"
+  done
+}
+# «name», «name» from "folder<TAB>name" lines.
+names_of() { printf '%s\n' "$1" | cut -f2 | sed 's/.*/«&»/' | paste -sd ',' - | sed 's/,/, /g'; }
+# The folder of the profile Helium shows as $1 (exactly one, already opened once).
+profile_by_name() {
+  local m n
+  [ -f "$UD/Local State" ] || die "В Helium ещё нет профилей." "Helium has no profiles yet."
+  m=$(json list "$UD/Local State" | awk -F '\t' -v n="$1" '$2 == n { print $1 }')
+  n=$(printf '%s' "$m" | grep -c . || true)
+  if [ "$n" = 0 ]; then
+    die "Профиль «$1» не найден. Профили в Helium: $(json list "$UD/Local State" | cut -f2 | sed 's/.*/«&»/' | paste -sd ',' - | sed 's/,/, /g')." \
+        "No profile named \"$1\". Helium's profiles: $(json list "$UD/Local State" | cut -f2 | sed 's/.*/«&»/' | paste -sd ',' - | sed 's/,/, /g')."
+  fi
+  [ "$n" = 1 ] || die "Профилей с именем «$1» несколько; переименуйте один и запустите команду снова." \
+                      "Several profiles are named \"$1\"; rename one and run the command again."
+  [ -d "$UD/$m" ] && [ ! -L "$UD/$m" ] && [ -f "$UD/$m/ServerCertificate" ] ||
+    die "Профиль «$1» ещё не открывался в Helium. Откройте его один раз и запустите команду снова." \
+        "The \"$1\" profile has not been opened in Helium yet. Open it once and run the command again."
+  printf '%s' "$m"
+}
+# Add or update the Ministry root, with the allowed sites, in profile folder $1
+# (shown as $2). The store must be the profile's own regular file.
+write_cert() {
+  local f="$UD/$1/ServerCertificate"
+  [ ! -L "$UD/$1" ] && [ ! -L "$f" ] && [ -f "$f" ] && [ "$(stat -f %l "$f")" = 1 ] ||
+    die "Хранилище сертификатов профиля «$2» связано с другим файлом; ничего не изменено." \
+        "The \"$2\" profile's certificate store is linked to another file; nothing was changed."
+  sqlite3 -batch "$f" \
+    "INSERT OR REPLACE INTO certificates(sha256hash_hex, der_cert, trust_settings) VALUES ('$HASH', X'$DER', X'$META');"
+  [ "$(sqlite3 -batch -noheader -list "$f" "SELECT lower(hex(trust_settings)) FROM certificates WHERE sha256hash_hex='$HASH';")" = "$META" ] ||
+    die "Не удалось записать сертификат в профиль «$2»." "Could not write the certificate to the \"$2\" profile."
+}
+# Only add or update the certificate in the profile folders listed in $1 (one
+# per line); names, colours and other settings stay as they are.
+update_profiles() {
+  local d n names=""
+  if [ -n "$(helium_pids)" ]; then
+    ask "Helium нужно закрыть на несколько секунд. Открытые вкладки вернутся, только если в настройках при запуске выбрано «Ранее открытые вкладки». Закрыть сейчас? [Y/n] " \
+        "Helium must close for a few seconds. Open tabs come back only if \"Continue where you left off\" is chosen in Settings. Close it now? [Y/n] " y ||
+      die "Закройте Helium и запустите команду снова." "Quit Helium and run the command again."
+    WAS_RUNNING=1
+    quit_helium ||
+      die "Helium не закрылся. Возможно, он показывает окно с вопросом — закройте Helium вручную и запустите команду снова." \
+          "Helium did not quit. It may be showing a question — quit Helium yourself and run the command again."
+  fi
+  ensure_closed
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    n=$(json get "$UD/Local State" "profile.info_cache.$d.name")
+    write_cert "$d" "$n"
+    names="${names}${names:+, }«${n}»"
+  done <<EOF
+$1
+EOF
+  if [ -n "$(helium_pids)" ] || lock_alive; then
+    WAS_RUNNING=0
+    die "Helium открыли, пока скрипт работал. Закройте Helium и запустите команду снова." \
+        "Helium was opened while the script was running. Quit Helium and run the command again."
+  fi
+  if [ "$WAS_RUNNING" = 1 ] && [ "$TEST_MODE" = 0 ]; then open -a "$APP" || true; fi
+  WAS_RUNNING=0
+  say "Готово. Обновлено: $names. Сертификат Минцифры действует там для сайтов .ru, .рф и .su и нескольких сайтов российских банков на .com (список — в README). Имена и другие настройки профилей не менялись." \
+      "Done. Updated: $names. The Ministry certificate applies there to .ru, .рф and .su websites and a few Russian banks' .com sites (list in the README). Profile names and other settings were not changed."
+}
+
 
 # Helium (bundle ID net.imput.helium): an explicit HELIUM_APP, else the usual
 # places, then wherever Spotlight knows it (not the Trash, disk images or

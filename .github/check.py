@@ -17,8 +17,9 @@ import json, os, socket, sqlite3, ssl, subprocess, sys, tempfile, threading, htt
 UD = os.environ.get("HELIUM_USER_DATA_DIR") or os.path.expanduser("~/Library/Application Support/net.imput.helium")
 BIN = "/Applications/Helium.app/Contents/MacOS/Helium"
 HASH = "d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31"
-META = ("0a020803121f0a032e72750a092e786e2d2d703161690a032e7375"
-        "1a080a04c00002001020")
+META = ("0a02080312790a032e72750a092e786e2d2d703161690a032e73750a0c7362657262616e6b2e636f"
+        "6d0a107362657262616e6b2d6369622e636f6d0a077674622e636f6d0a0c616c666162616e6b2e63"
+        "6f6d0a0d616c66612d62616e6b2e636f6d0a08627370622e636f6d0a086d6f65782e636f6d1a080a04c00002001020")
 URL = "https://www.vtb.ru/"
 
 def fetch(ud, profile, url, extra=()):
@@ -88,7 +89,9 @@ def constraints():
        "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
        "-keyout", p("ca.key"), "-out", p("ca.pem"))
     cases = {"test.ru": ("DNS:test.ru", True), "test.xn--p1ai": ("DNS:test.xn--p1ai", True), "test.su": ("DNS:test.su", True),
-             "test.com": ("DNS:test.com", False), "127.0.0.1": ("IP:127.0.0.1", False),
+             "www.sberbank.com": ("DNS:www.sberbank.com", True), "moex.com": ("DNS:moex.com", True),
+             "test.com": ("DNS:test.com", False), "notsberbank.com": ("DNS:notsberbank.com", False),
+             "sberbank.com.example.org": ("DNS:sberbank.com.example.org", False), "127.0.0.1": ("IP:127.0.0.1", False),
              "mixed.ru": ("DNS:mixed.ru,DNS:evil.com", False)}
     servers = []
     for i, (host, (san, ok)) in enumerate(cases.items()):
